@@ -2,6 +2,7 @@
 
 ![Rust](https://img.shields.io/badge/Rust-2024-orange?logo=rust)
 ![AVX-512](https://img.shields.io/badge/SIMD-AVX--512-blue)
+![NEON](https://img.shields.io/badge/SIMD-NEON-blue)
 ![HFT](https://img.shields.io/badge/Use%20Case-HFT-critical)
 ![Zero-Allocation](https://img.shields.io/badge/Hot%20Path-Zero%20Allocation-success)
 
@@ -16,7 +17,7 @@
 - inventory-aware execution math
 - векторизованную аналитику и портфельную агрегацию рисков
 
-Во время выполнения всегда доступен portable baseline path для любого x86_64 CPU, а AVX-512 включается только если хост действительно поддерживает эту инструкцию.
+Во время выполнения всегда доступен portable scalar baseline для любого CPU; на aarch64 (Apple Silicon, Graviton, Ampere) используется NEON-ускорение, а AVX-512 на x86_64 включается только если хост действительно поддерживает эти инструкции (проверка через CPUID + XGETBV).
 
 Источник:
 - [Toward Black-Scholes for Prediction Markets (Shaw & Dalen, 2025)](https://arxiv.org/pdf/2510.15205)
@@ -26,11 +27,12 @@
 ### Core Quoting Kernel
 - SoA (Structure of Arrays) layout для contiguous memory access и SIMD-friendly загрузок
 - Runtime-dispatched AVX-512 ускорение котирования с portable fallback
+- Нативный NEON-путь (aarch64) с полностью векторизованными `exp`/`log1p`/`sigmoid`/`logit` (~1-2 ulp)
 - Inventory-aware котирование по Avellaneda-Stoikov в logit-пространстве
-- Точная и численно устойчивая связка `sigmoid`/`logit` во всём публичном API
+- Точная и численно устойчивая связка `sigmoid`/`logit` во всём публичном API (`logit` сохраняет полную относительную точность около p = 0.5 благодаря формулировке через `log1p`)
 
 ### Analytics Capabilities
-- Калибровка Implied Belief Volatility из рыночных bid/ask котировок
+- Калибровка Implied Belief Volatility из рыночных bid/ask котировок (точная инверсия в закрытой форме, без итераций)
 - Vectorized Stress-Testing (what-if) с пересчётом котировок, PnL и греков под шоками вероятностей
 - Adaptive Kelly sizing для рекомендаций maker/taker clip с учётом инвентаря и риск-лимитов
 - Метрики микроструктуры стакана: OBI, VWM и pressure signal в logit-пространстве
@@ -38,11 +40,12 @@
 
 ### Systems Properties
 - C-ядро в `packages/crates/c_src/*` и FFI-safe Rust bindings в `packages/crates/src/*`
-- Portable baseline, который запускается на любом x86_64 CPU
+- Portable scalar baseline, который запускается на любом CPU
 - Ноль аллокаций в hot path (буферы задаются вызывающей стороной)
-- Runtime-dispatched AVX-512 fast path на поддерживаемых серверных CPU
+- Runtime-dispatched AVX-512 fast path на поддерживаемых серверных CPU; compile-time NEON fast path на aarch64
+- Общий SIMD-математический заголовок (`c_src/pm_simd_math.h`) с векторизованными `exp`/`log`/`log1p`/`sigmoid`/`logit` для котирования и аналитики
 - Численно безопасный clamp для стабильного `logit` без saturation больших logits
-- Lock-free SPSC ring buffer для передачи рыночных апдейтов
+- Lock-free SPSC ring buffer с кэшированными индексами: producer и consumer не трогают чужую cache line в hot path
 
 ## Quick Start
 
@@ -144,19 +147,25 @@ fn main() {
 
 ## Benchmark Snapshot
 
+Apple M4 (aarch64, NEON-путь):
+
 ```text
 ============================================================
  POLYMARKET-KERNEL RAW BENCHMARK
 ============================================================
  Quote Batch Size        :       8192 markets
  Quote Iterations        :     100000
- Runtime-Dispatch Quote :       6.71 ns/market
+ Runtime-Dispatch Quote :       5.78 ns/market
+ Sigmoid Batch           :       1.20 ns/element
+ Implied Vol Calibration :       5.78 ns/market
 ------------------------------------------------------------
  SPSC Ring Capacity      :    1048576
  SPSC Messages           :   10000000
- SPSC Throughput         :      29.05 M msgs/sec
+ SPSC Throughput         :     188.42 M msgs/sec
 ============================================================
 ```
+
+Для сравнения: тот же хост на прежней сборке (скалярный fallback) давал 11.07 ns/market по котированию и 55.9 M msgs/sec по SPSC ring (~1.9x и ~3.4x соответственно).
 
 ## License
 

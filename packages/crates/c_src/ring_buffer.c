@@ -23,6 +23,8 @@ int spsc_ring_buffer_init(spsc_ring_buffer_t *rb, l2_update_t *slots, uint64_t c
 
     atomic_init(&rb->head, 0u);
     atomic_init(&rb->tail, 0u);
+    rb->cached_tail = 0u;
+    rb->cached_head = 0u;
     rb->slots = slots;
     rb->capacity = capacity;
     rb->mask = capacity - 1u;
@@ -35,11 +37,15 @@ int spsc_ring_buffer_push(spsc_ring_buffer_t *rb, const l2_update_t *msg) {
         return 0;
     }
 
-    const uint64_t head = atomic_load_explicit(&rb->head, memory_order_acquire);
-    const uint64_t tail = atomic_load_explicit(&rb->tail, memory_order_acquire);
+    /* head is producer-owned, so a relaxed load is enough. The consumer's tail
+       is only re-read (acquire) when the cached snapshot says the ring is full. */
+    const uint64_t head = atomic_load_explicit(&rb->head, memory_order_relaxed);
 
-    if ((head - tail) >= rb->capacity) {
-        return 0;
+    if ((head - rb->cached_tail) >= rb->capacity) {
+        rb->cached_tail = atomic_load_explicit(&rb->tail, memory_order_acquire);
+        if ((head - rb->cached_tail) >= rb->capacity) {
+            return 0;
+        }
     }
 
     rb->slots[head & rb->mask] = *msg;
@@ -53,11 +59,15 @@ int spsc_ring_buffer_pop(spsc_ring_buffer_t *rb, l2_update_t *out) {
         return 0;
     }
 
-    const uint64_t tail = atomic_load_explicit(&rb->tail, memory_order_acquire);
-    const uint64_t head = atomic_load_explicit(&rb->head, memory_order_acquire);
+    /* tail is consumer-owned; only touch the producer's head line when the
+       cached snapshot says the ring is empty. */
+    const uint64_t tail = atomic_load_explicit(&rb->tail, memory_order_relaxed);
 
-    if (tail == head) {
-        return 0;
+    if (tail == rb->cached_head) {
+        rb->cached_head = atomic_load_explicit(&rb->head, memory_order_acquire);
+        if (tail == rb->cached_head) {
+            return 0;
+        }
     }
 
     *out = rb->slots[tail & rb->mask];

@@ -2,6 +2,7 @@
 
 ![Rust](https://img.shields.io/badge/Rust-2024-orange?logo=rust)
 ![AVX-512](https://img.shields.io/badge/SIMD-AVX--512-blue)
+![NEON](https://img.shields.io/badge/SIMD-NEON-blue)
 ![HFT](https://img.shields.io/badge/Use%20Case-HFT-critical)
 ![Zero-Allocation](https://img.shields.io/badge/Hot%20Path-Zero%20Allocation-success)
 
@@ -111,7 +112,7 @@ The crate now combines:
 - inventory-aware execution math
 - vectorized analytics and portfolio risk aggregation
 
-The runtime keeps a portable baseline path for any x86_64 CPU and enables AVX-512 acceleration only when the host actually supports it.
+The runtime keeps a portable scalar baseline for any CPU, uses NEON acceleration on aarch64 (Apple Silicon, Graviton, Ampere), and enables AVX-512 acceleration on x86_64 only when the host actually supports it (checked via CPUID + XGETBV).
 
 Source paper:
 - [Toward Black-Scholes for Prediction Markets (Shaw & Dalen, 2025)](https://arxiv.org/pdf/2510.15205)
@@ -121,11 +122,12 @@ Source paper:
 ### Core Quoting Kernel
 - SoA (Structure of Arrays) layout for contiguous memory access and SIMD-friendly loads
 - Runtime-dispatched AVX-512 quote acceleration with portable fallback
+- Native NEON (aarch64) path with fully vectorized `exp`/`log1p`/`sigmoid`/`logit` (~1-2 ulp)
 - Inventory-aware Avellaneda-Stoikov quoting in logit space
-- Exact, numerically stable `sigmoid`/`logit` mapping across the public API
+- Exact, numerically stable `sigmoid`/`logit` mapping across the public API (`logit` keeps full relative accuracy near p = 0.5 via a `log1p` formulation)
 
 ### Analytics Capabilities
-- Implied Belief Volatility calibration from market bid/ask quotes
+- Implied Belief Volatility calibration from market bid/ask quotes (exact closed-form inversion, no iteration)
 - Vectorized Stress-Testing (what-if analysis) for shocked probabilities, PnL shifts, and re-quoted books
 - Adaptive Kelly sizing for maker and taker clip recommendations under inventory and risk constraints
 - Order Book Microstructure metrics: OBI, VWM, and pressure signal in logit space
@@ -133,11 +135,12 @@ Source paper:
 
 ### Systems Properties
 - C kernel in `packages/crates/c_src/*` with FFI-safe Rust bindings in `packages/crates/src/*`
-- Portable baseline that runs on any x86_64 CPU
+- Portable scalar baseline that runs on any CPU
 - Zero allocations in the hot path (pre-allocated caller-managed buffers)
-- Runtime-dispatched AVX-512 fast path on supported server-class CPUs
+- Runtime-dispatched AVX-512 fast path on supported server-class CPUs; compile-time NEON fast path on aarch64
+- Shared SIMD math header (`c_src/pm_simd_math.h`) with vectorized `exp`/`log`/`log1p`/`sigmoid`/`logit` used by both quoting and analytics
 - Numerically safe clamping for stable `logit` evaluation without saturating large logits
-- Lock-free SPSC ring buffer for market data handoff
+- Lock-free SPSC ring buffer for market data handoff with cached-index design (producer and consumer avoid touching each other's cache line on the hot path)
 
 ## Quick Start
 
@@ -239,19 +242,25 @@ fn main() {
 
 ## Benchmark Snapshot
 
+Apple M4 (aarch64, NEON path):
+
 ```text
 ============================================================
  POLYMARKET-KERNEL RAW BENCHMARK
 ============================================================
  Quote Batch Size        :       8192 markets
  Quote Iterations        :     100000
- Runtime-Dispatch Quote :       6.71 ns/market
+ Runtime-Dispatch Quote :       5.78 ns/market
+ Sigmoid Batch           :       1.20 ns/element
+ Implied Vol Calibration :       5.78 ns/market
 ------------------------------------------------------------
  SPSC Ring Capacity      :    1048576
  SPSC Messages           :   10000000
- SPSC Throughput         :      29.05 M msgs/sec
+ SPSC Throughput         :     188.42 M msgs/sec
 ============================================================
 ```
+
+For reference, the same host on the previous scalar-fallback build measured 11.07 ns/market for quotes and 55.9 M msgs/sec for the SPSC ring (~1.9x and ~3.4x respectively).
 
 ## License
 

@@ -17,7 +17,8 @@
     "binding.gyp",
     "native/addon.c",
     "c_src/kernel.c",
-    "c_src/kernel.h"
+    "c_src/kernel.h",
+    "c_src/pm_simd_math.h"
   ],
   "scripts": {
     "install": "node-gyp rebuild",

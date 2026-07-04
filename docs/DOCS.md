@@ -114,16 +114,10 @@ $$
 \Delta_x^{model}(\sigma_b) = \gamma\tau\sigma_b^2 + \frac{2}{k}\log\left(1+\frac{\gamma}{k}\right)
 $$
 
-We recover implied $\sigma_b$ by solving:
+The model spread is quadratic in $\sigma_b$, so the calibration inverts in closed form (fully vectorized, no iteration):
 
 $$
-f(\sigma_b)=\Delta_x^{model}(\sigma_b)-\Delta_x^{mkt}=0
-$$
-
-using Newton-Raphson in vectorized form:
-
-$$
-\sigma_{n+1}=\max\left(0,\,\sigma_n-\frac{f(\sigma_n)}{f'(\sigma_n)}\right),\quad f'(\sigma)=2\gamma\tau\sigma
+\sigma_b = \sqrt{\frac{\max\left(0,\,\Delta_x^{mkt} - \frac{2}{k}\log\left(1+\frac{\gamma}{k}\right)\right)}{\gamma\tau}}
 $$
 
 Intuition: this inverts market spread into a latent belief-volatility level used for adaptive risk controls.
