@@ -334,18 +334,6 @@ mod tests {
         );
     }
 
-    fn has_avx512f() -> bool {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        {
-            std::arch::is_x86_feature_detected!("avx512f")
-        }
-
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        {
-            false
-        }
-    }
-
     fn run_order_book_portable(
         bid_p: &[f64],
         ask_p: &[f64],
@@ -414,11 +402,164 @@ mod tests {
     }
 
     #[test]
-    fn order_book_dispatch_matches_portable_reference() {
-        if !has_avx512f() {
-            return;
+    fn implied_volatility_roundtrips_quoted_spread() {
+        // Quote a book from known sigma, then calibrate sigma back from the
+        // spread: the closed-form inversion must recover it near-exactly.
+        let n = 9usize;
+        let x_t: Vec<_> = (0..n).map(|i| -1.8 + (i as f64) * 0.45).collect();
+        let q_t: Vec<_> = (0..n).map(|i| (i as f64) - 4.0).collect();
+        let sigma_b: Vec<_> = (0..n).map(|i| 0.08 + (i as f64) * 0.035).collect();
+        let gamma = vec![0.08; n];
+        let tau = vec![0.5; n];
+        let k: Vec<_> = (0..n).map(|i| 1.1 + (i as f64) * 0.2).collect();
+
+        let mut bid_p = vec![0.0; n];
+        let mut ask_p = vec![0.0; n];
+        crate::calculate_quotes_logit(
+            &x_t, &q_t, &sigma_b, &gamma, &tau, &k, &mut bid_p, &mut ask_p,
+        );
+
+        let mut implied = vec![0.0; n];
+        implied_belief_volatility_batch(&bid_p, &ask_p, &q_t, &gamma, &tau, &k, &mut implied);
+
+        for i in 0..n {
+            assert_close(implied[i], sigma_b[i], 1e-6);
+        }
+    }
+
+    #[test]
+    fn shock_simulation_matches_portable_reference() {
+        unsafe extern "C" {
+            #[link_name = "pm_internal_simulate_shock_logit_batch_portable"]
+            fn ffi_shock_portable(
+                x_t: *const f64,
+                q_t: *const f64,
+                sigma_b: *const f64,
+                gamma: *const f64,
+                tau: *const f64,
+                k: *const f64,
+                shock_p: *const f64,
+                out_r_x: *mut f64,
+                out_bid_p: *mut f64,
+                out_ask_p: *mut f64,
+                out_greeks: *mut GreekOut,
+                out_pnl_shift: *mut f64,
+                n: usize,
+            );
         }
 
+        for len in [3usize, 8, 17] {
+            let x_t: Vec<_> = (0..len).map(|i| -2.0 + (i as f64) * 0.3).collect();
+            let q_t: Vec<_> = (0..len).map(|i| (i as f64) - 5.0).collect();
+            let sigma_b: Vec<_> = (0..len).map(|i| 0.1 + (i as f64) * 0.02).collect();
+            let gamma = vec![0.08; len];
+            let tau = vec![0.5; len];
+            let k: Vec<_> = (0..len).map(|i| 1.0 + (i as f64) * 0.15).collect();
+            let shock_p: Vec<_> = (0..len)
+                .map(|i| if i % 2 == 0 { 0.02 } else { -0.03 })
+                .collect();
+
+            let mut r_x = vec![0.0; len];
+            let mut bid = vec![0.0; len];
+            let mut ask = vec![0.0; len];
+            let mut greeks = vec![GreekOut::default(); len];
+            let mut pnl = vec![0.0; len];
+
+            simulate_shock_logit_batch(
+                &x_t, &q_t, &sigma_b, &gamma, &tau, &k, &shock_p, &mut r_x, &mut bid, &mut ask,
+                &mut greeks, &mut pnl,
+            );
+
+            let mut e_r_x = vec![0.0; len];
+            let mut e_bid = vec![0.0; len];
+            let mut e_ask = vec![0.0; len];
+            let mut e_greeks = vec![GreekOut::default(); len];
+            let mut e_pnl = vec![0.0; len];
+
+            unsafe {
+                ffi_shock_portable(
+                    x_t.as_ptr(),
+                    q_t.as_ptr(),
+                    sigma_b.as_ptr(),
+                    gamma.as_ptr(),
+                    tau.as_ptr(),
+                    k.as_ptr(),
+                    shock_p.as_ptr(),
+                    e_r_x.as_mut_ptr(),
+                    e_bid.as_mut_ptr(),
+                    e_ask.as_mut_ptr(),
+                    e_greeks.as_mut_ptr(),
+                    e_pnl.as_mut_ptr(),
+                    len,
+                );
+            }
+
+            for i in 0..len {
+                assert_close(r_x[i], e_r_x[i], 1e-12);
+                assert_close(bid[i], e_bid[i], 1e-12);
+                assert_close(ask[i], e_ask[i], 1e-12);
+                assert_close(greeks[i].delta_x, e_greeks[i].delta_x, 1e-12);
+                assert_close(greeks[i].gamma_x, e_greeks[i].gamma_x, 1e-12);
+                assert_close(pnl[i], e_pnl[i], 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn implied_volatility_matches_portable_reference() {
+        unsafe extern "C" {
+            #[link_name = "pm_internal_implied_belief_volatility_batch_portable"]
+            fn ffi_iv_portable(
+                bid_p: *const f64,
+                ask_p: *const f64,
+                q_t: *const f64,
+                gamma: *const f64,
+                tau: *const f64,
+                k: *const f64,
+                out_sigma_b: *mut f64,
+                n: usize,
+            );
+        }
+
+        for len in [3usize, 8, 17] {
+            let bid_p: Vec<_> = (0..len).map(|i| 0.2 + (i as f64) * 0.02).collect();
+            let ask_p: Vec<_> = (0..len)
+                .map(|i| 0.3 + (i as f64) * 0.02 - if i % 5 == 0 { 0.2 } else { 0.0 })
+                .collect();
+            let q_t = vec![0.0; len];
+            let gamma: Vec<_> = (0..len)
+                .map(|i| if i % 4 == 0 { 0.0 } else { 0.05 + (i as f64) * 0.01 })
+                .collect();
+            let tau: Vec<_> = (0..len)
+                .map(|i| if i % 6 == 0 { 0.0 } else { 0.3 + (i as f64) * 0.05 })
+                .collect();
+            let k: Vec<_> = (0..len).map(|i| 1.0 + (i as f64) * 0.1).collect();
+
+            let mut sigma = vec![0.0; len];
+            implied_belief_volatility_batch(&bid_p, &ask_p, &q_t, &gamma, &tau, &k, &mut sigma);
+
+            let mut expected = vec![0.0; len];
+            unsafe {
+                ffi_iv_portable(
+                    bid_p.as_ptr(),
+                    ask_p.as_ptr(),
+                    q_t.as_ptr(),
+                    gamma.as_ptr(),
+                    tau.as_ptr(),
+                    k.as_ptr(),
+                    expected.as_mut_ptr(),
+                    len,
+                );
+            }
+
+            for i in 0..len {
+                assert_close(sigma[i], expected[i], 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn order_book_dispatch_matches_portable_reference() {
         for len in [3usize, 8, 17] {
             let bid_p: Vec<_> = (0..len).map(|i| 0.15 + (i as f64) * 0.03).collect();
             let ask_p: Vec<_> = (0..len)

@@ -2,8 +2,8 @@ use std::hint::{black_box, spin_loop};
 use std::thread;
 use std::time::Instant;
 
-use polymarket_kernel::calculate_quotes_logit;
 use polymarket_kernel::ring_buffer::{L2Update, SpscRingBuffer, split};
+use polymarket_kernel::{analytics, calculate_quotes_logit, sigmoid_batch};
 
 const MARKETS: usize = 8_192;
 const QUOTE_ITERS: usize = 100_000;
@@ -58,6 +58,59 @@ fn bench_quote_latency() -> f64 {
 
     black_box((&bid_p, &ask_p));
     ns_per_market
+}
+
+fn bench_sigmoid_batch() -> f64 {
+    let x: Vec<f64> = (0..MARKETS)
+        .map(|i| ((i % 1000) as f64 / 1000.0 - 0.5) * 20.0)
+        .collect();
+    let mut out = vec![0.0_f64; MARKETS];
+
+    for _ in 0..2_000 {
+        sigmoid_batch(&x, &mut out);
+    }
+
+    let start = Instant::now();
+    for _ in 0..QUOTE_ITERS {
+        sigmoid_batch(black_box(&x), black_box(&mut out));
+    }
+    let elapsed = start.elapsed();
+
+    black_box(&out);
+    elapsed.as_nanos() as f64 / ((MARKETS * QUOTE_ITERS) as f64)
+}
+
+fn bench_implied_vol() -> f64 {
+    let n = MARKETS;
+    let bid_p: Vec<f64> = (0..n).map(|i| 0.20 + ((i % 100) as f64) * 0.005).collect();
+    let ask_p: Vec<f64> = bid_p.iter().map(|b| b + 0.02).collect();
+    let q_t = vec![0.0_f64; n];
+    let gamma: Vec<f64> = (0..n).map(|i| 0.03 + ((i % 7) as f64) * 0.01).collect();
+    let tau: Vec<f64> = (0..n).map(|i| 0.05 + ((i % 365) as f64) / 365.0).collect();
+    let k: Vec<f64> = (0..n).map(|i| 1.0 + ((i % 50) as f64) * 0.08).collect();
+    let mut sigma = vec![0.0_f64; n];
+
+    for _ in 0..2_000 {
+        analytics::implied_belief_volatility_batch(&bid_p, &ask_p, &q_t, &gamma, &tau, &k, &mut sigma);
+    }
+
+    let iters = QUOTE_ITERS / 2;
+    let start = Instant::now();
+    for _ in 0..iters {
+        analytics::implied_belief_volatility_batch(
+            black_box(&bid_p),
+            black_box(&ask_p),
+            black_box(&q_t),
+            black_box(&gamma),
+            black_box(&tau),
+            black_box(&k),
+            black_box(&mut sigma),
+        );
+    }
+    let elapsed = start.elapsed();
+
+    black_box(&sigma);
+    elapsed.as_nanos() as f64 / ((n * iters) as f64)
 }
 
 fn bench_spsc_throughput() -> f64 {
@@ -134,6 +187,12 @@ fn main() {
         " Runtime-Dispatch Quote : {:>10.2} ns/market",
         ns_per_market
     );
+
+    let ns_sigmoid = bench_sigmoid_batch();
+    println!(" Sigmoid Batch           : {:>10.2} ns/element", ns_sigmoid);
+
+    let ns_iv = bench_implied_vol();
+    println!(" Implied Vol Calibration : {:>10.2} ns/market", ns_iv);
 
     println!("------------------------------------------------------------");
     println!(" SPSC Ring Capacity      : {:>10}", SPSC_CAPACITY);

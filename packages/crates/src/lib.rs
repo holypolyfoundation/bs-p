@@ -229,18 +229,6 @@ mod tests {
         );
     }
 
-    fn has_avx512f() -> bool {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        {
-            std::arch::is_x86_feature_detected!("avx512f")
-        }
-
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        {
-            false
-        }
-    }
-
     fn run_quote_portable(
         x_t: &[f64],
         q_t: &[f64],
@@ -310,11 +298,52 @@ mod tests {
     }
 
     #[test]
-    fn calculate_quotes_dispatch_matches_portable_reference() {
-        if !has_avx512f() {
-            return;
+    fn logit_is_accurate_near_half() {
+        // logit(0.5 + d) = 4d + O(d^3); the log1p formulation must keep full
+        // relative accuracy where log(p / (1 - p)) loses it.
+        for d in [1e-9_f64, 1e-7, 1e-5, 1e-3] {
+            let p: f64 = 0.5 + d;
+            let x = logit(p);
+            // d_eff = p - 0.5 is exact (Sterbenz), so this reference isolates the
+            // algorithm's error from the rounding of 0.5 + d itself.
+            let d_eff = p - 0.5;
+            let reference = (2.0 * d_eff / (0.5 - d_eff)).ln_1p();
+            let rel = ((x - reference) / reference).abs();
+            assert!(
+                rel <= 1e-9,
+                "logit(0.5 + {d:e}) = {x:e}, reference {reference:e}, rel err {rel:e}"
+            );
         }
+    }
 
+    #[test]
+    fn sigmoid_saturates_to_clamp_bounds() {
+        let x = [-1e6_f64, -800.0, -50.0, 50.0, 800.0, 1e6];
+        let mut out = vec![0.0; x.len()];
+        sigmoid_batch(&x, &mut out);
+
+        for (i, p) in out.iter().enumerate() {
+            if x[i] < 0.0 {
+                assert_close(*p, 1e-12, 1e-27);
+            } else {
+                assert_close(*p, 1.0 - 1e-12, 1e-15);
+            }
+        }
+    }
+
+    #[test]
+    fn logit_batch_matches_scalar() {
+        let p = [1e-12, 1e-6, 0.01, 0.3, 0.5, 0.500001, 0.7, 0.99, 1.0 - 1e-6, 1.0 - 1e-12];
+        let mut out = vec![0.0; p.len()];
+        logit_batch(&p, &mut out);
+
+        for (actual, input) in out.iter().zip(p) {
+            assert_close(*actual, logit(input), 3e-14);
+        }
+    }
+
+    #[test]
+    fn calculate_quotes_dispatch_matches_portable_reference() {
         for len in [3usize, 8, 17] {
             let x_t: Vec<_> = (0..len)
                 .map(|i| -2.5 + (i as f64) * 0.4 + if i % 4 == 0 { 6.0 } else { 0.0 })

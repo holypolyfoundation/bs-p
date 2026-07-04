@@ -114,16 +114,10 @@ $$
 \Delta_x^{model}(\sigma_b) = \gamma\tau\sigma_b^2 + \frac{2}{k}\log\left(1+\frac{\gamma}{k}\right)
 $$
 
-Восстанавливаем implied $\sigma_b$ из уравнения:
+Модельный спред квадратичен по $\sigma_b$, поэтому калибровка инвертируется в закрытой форме (полностью векторизовано, без итераций):
 
 $$
-f(\sigma_b)=\Delta_x^{model}(\sigma_b)-\Delta_x^{mkt}=0
-$$
-
-методом Newton-Raphson в векторизованном виде:
-
-$$
-\sigma_{n+1}=\max\left(0,\,\sigma_n-\frac{f(\sigma_n)}{f'(\sigma_n)}\right),\quad f'(\sigma)=2\gamma\tau\sigma
+\sigma_b = \sqrt{\frac{\max\left(0,\,\Delta_x^{mkt} - \frac{2}{k}\log\left(1+\frac{\gamma}{k}\right)\right)}{\gamma\tau}}
 $$
 
 Интуиция: инвертируем наблюдаемый спред рынка в латентный уровень belief-волатильности для адаптивного risk control.

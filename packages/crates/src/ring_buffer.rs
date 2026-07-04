@@ -4,7 +4,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 const CACHELINE: usize = 64;
-const INDEX_PAD: usize = CACHELINE - core::mem::size_of::<u64>();
+const INDEX_PAD: usize = CACHELINE - 2 * core::mem::size_of::<u64>();
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -17,8 +17,10 @@ pub struct L2Update {
 #[repr(C, align(64))]
 pub struct SpscRingBuffer {
     _head: u64,
+    _cached_tail: u64,
     _head_pad: [u8; INDEX_PAD],
     _tail: u64,
+    _cached_head: u64,
     _tail_pad: [u8; INDEX_PAD],
     _slots: *mut L2Update,
     _capacity: u64,
@@ -29,8 +31,10 @@ impl Default for SpscRingBuffer {
     fn default() -> Self {
         Self {
             _head: 0,
+            _cached_tail: 0,
             _head_pad: [0; INDEX_PAD],
             _tail: 0,
+            _cached_head: 0,
             _tail_pad: [0; INDEX_PAD],
             _slots: core::ptr::null_mut(),
             _capacity: 0,
