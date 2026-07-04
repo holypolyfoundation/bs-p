@@ -217,7 +217,7 @@ void pm_internal_calculate_quotes_logit_neon(
 PM_KERNEL_TARGET_AVX512
 void pm_internal_sigmoid_batch_avx512(const double *x, double *out_p, size_t n) {
     size_t i = 0u;
-    for (; (i + 3u) < n; i += 4u) {
+    for (; (i + 7u) < n; i += 8u) {
         _mm512_storeu_pd(out_p + i, pm_avx512_sigmoid_pd(_mm512_loadu_pd(x + i)));
     }
     pm_internal_sigmoid_batch_portable(x + i, out_p + i, n - i);
@@ -226,7 +226,7 @@ void pm_internal_sigmoid_batch_avx512(const double *x, double *out_p, size_t n) 
 PM_KERNEL_TARGET_AVX512
 void pm_internal_logit_batch_avx512(const double *p, double *out_x, size_t n) {
     size_t i = 0u;
-    for (; (i + 3u) < n; i += 4u) {
+    for (; (i + 7u) < n; i += 8u) {
         _mm512_storeu_pd(out_x + i, pm_avx512_logit_pd(_mm512_loadu_pd(p + i)));
     }
     pm_internal_logit_batch_portable(p + i, out_x + i, n - i);
@@ -238,7 +238,7 @@ void pm_internal_greeks_batch_avx512(const double *x, greek_out_t *out, size_t n
     const __m512d v_two = _mm512_set1_pd(2.0);
 
     size_t i = 0u;
-    for (; (i + 3u) < n; i += 4u) {
+    for (; (i + 7u) < n; i += 8u) {
         const __m512d p = pm_avx512_sigmoid_pd(_mm512_loadu_pd(x + i));
         const __m512d delta = _mm512_mul_pd(p, _mm512_sub_pd(v_one, p));
         const __m512d gamma = _mm512_mul_pd(delta, _mm512_fnmadd_pd(v_two, p, v_one));
@@ -386,7 +386,7 @@ void pm_internal_calculate_quotes_logit_avx512(
     const __m512d v_eps = _mm512_set1_pd(KERNEL_EPS);
 
     size_t i = 0u;
-    for (; (i + 3u) < n; i += 4u) {
+    for (; (i + 7u) < n; i += 8u) {
         const __m512d x = _mm512_loadu_pd(x_t + i);
         const __m512d q = _mm512_loadu_pd(q_t + i);
         const __m512d sigma = _mm512_loadu_pd(sigma_b + i);
